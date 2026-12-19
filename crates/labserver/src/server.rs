@@ -2458,8 +2458,6 @@ fn retry_after_value(v: &str) -> Option<HeaderValue> {
     HeaderValue::from_str(&text).ok()
 }
 
-/// `html=1`'s page: a sign-in wall, or (with `html_type` or `html_cd`) a file host's waiting page
-/// as it comes, its blank lines first (#701).
 /// A 1x1 PNG (#3146): the picture a server answered a stream piece with, on its own.
 fn picture() -> Response {
     const PNG: &[u8] = &[
@@ -2470,6 +2468,8 @@ fn picture() -> Response {
     ([(header::CONTENT_TYPE, "image/png")], PNG).into_response()
 }
 
+/// `html=1`'s page: a sign-in wall, or (with `html_type` or `html_cd`) a file host's waiting page
+/// as it comes, its blank lines first (#701).
 fn web_page(f: &Faults, name: Option<&str>, size: u64) -> Response {
     // #1460: a one-time link's host's answer to a second request, instead of a page.
     let other = match f.html_body.as_deref() {
