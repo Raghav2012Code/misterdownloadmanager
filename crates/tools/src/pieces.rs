@@ -2264,17 +2264,44 @@ mod tests {
         assert_eq!(pictures, 3, "{:?}", lab.log());
     }
 
-    /// #3146: a piece always answered with only a picture fails the download, saying so,
-    /// instead of being saved as it is (a file silently shorter than the stream).
+    /// #3146: a piece answered with only a picture on every try is skipped once its retries are
+    /// over, as a piece gone for good is (#3285): the stream is joined without it, and the log
+    /// says which piece it left out, where the download used to fail. The same limits as for a
+    /// piece gone: the first piece isn't skipped, it fails the stream, saying why.
     #[test]
-    fn a_piece_that_is_only_a_picture_fails_the_download() {
+    fn a_piece_that_stays_only_a_picture_is_skipped() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let lab = rt
             .block_on(mdm_labserver::LabServer::start(Default::default()))
             .unwrap();
-        let (list, _) = lab_playlist(&lab, 2, "picture=1");
+        let (mut list, whole) = lab_playlist(&lab, 6, "rate=4M");
+        list[2].url = Url::parse(&lab.url("/gen/96K/s2.ts?seed=102&picture=1")).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let (ended, notes, relisted) = pieces_of(list, dir.path(), 1, None);
+        let (ended, notes, relisted) = pieces_of(list, dir.path(), 2, None);
+        assert!(matches!(ended, Ended::Done(_)), "{ended:?} {notes:?}");
+        let got = std::fs::read(dir.path().join("v.ts")).unwrap();
+        assert!(
+            got == without(&whole, &[2]),
+            "{} bytes {notes:?}",
+            got.len()
+        );
+        assert_eq!(relisted, 0, "{notes:?}");
+        assert!(
+            notes.iter().any(|n| n.starts_with("Piece 3 of 6")
+                && n.contains("holds no media")
+                && n.contains("skipped")),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("Joined without 1 of 6 pieces") && n.ends_with(": 3")),
+            "{notes:?}"
+        );
+        // The first piece only a picture: nothing to start the file with, as for one gone.
+        let (list, _) = lab_playlist(&lab, 2, "picture=1");
+        let first = tempfile::tempdir().unwrap();
+        let (ended, notes, _) = pieces_of(list, first.path(), 1, None);
         match &ended {
             Ended::Failed(e) => {
                 assert!(e.contains("holds no media"), "{e}");
@@ -2282,8 +2309,7 @@ mod tests {
             }
             other => panic!("expected a failure, got {other:?} ({notes:?})"),
         }
-        assert_eq!(relisted, 0, "{notes:?}");
-        assert!(!dir.path().join("v.ts").exists());
+        assert!(!first.path().join("v.ts").exists());
     }
 
     /// The pieces of `list` joined into a file in `dir` with up to `connections` at once; how it
