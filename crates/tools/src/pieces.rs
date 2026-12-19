@@ -16,7 +16,9 @@
 //! get (`--skip-unavailable-fragments`, its default, #3285): the stream is joined without it,
 //! the log saying which one. As in yt-dlp, the first piece is never skipped; nor are more than
 //! [`GONE_IN_A_ROW`] one after another (a list that no longer holds, not a piece lost here and
-//! there): those still fail the stream.
+//! there): those still fail the stream. A piece that still holds no media after its retries
+//! (answered with only a picture, or nothing, #3146) is skipped the same way, within the same
+//! limits.
 //!
 //! A piece refused as a program's (the site's bot check, Cloudflare's and others', or a 412:
 //! `browserlike::refuses_programs`, #1289) is asked again the way a browser connects, as the
@@ -868,6 +870,10 @@ enum PieceError {
     Forbidden(String),
     /// 404 or 410: the address is dead, or the piece gone for good from the server (#3285).
     Gone(String),
+    /// The piece holds no media (#3146): empty, or only the picture a server dresses its pieces
+    /// with. Asked again as `Again` is; still none after the retries, skipped as a piece gone
+    /// for good is ([`skip_gone`]).
+    Empty(String),
     Again(String),
     /// 429 or 503: the server wants fewer requests (for this long, when it says).
     Busy(String, Option<Duration>),
@@ -1110,6 +1116,7 @@ pub async fn download(
             PieceError::Dead(e)
             | PieceError::Forbidden(e)
             | PieceError::Gone(e)
+            | PieceError::Empty(e)
             | PieceError::Again(e)
             | PieceError::Down(e)
             | PieceError::Busy(e, _)
@@ -1138,7 +1145,7 @@ pub async fn download(
             let missing: Vec<usize> = run.gone.lock().unwrap().iter().copied().collect();
             if !missing.is_empty() {
                 shared.note(format!(
-                    "Joined without {} of {n} pieces, gone for good: {}",
+                    "Joined without {} of {n} pieces, gone for good or holding no media: {}",
                     missing.len(),
                     numbers(&missing)
                 ));
@@ -1352,11 +1359,23 @@ async fn connection(run: Arc<Run>, c: usize) -> Result<(), PieceError> {
                             continue;
                         }
                     }
-                    skip_gone(&run, i, &e, listed_again)?;
+                    let why = match listed_again {
+                        true => "in the new list too",
+                        false => "and no new list came",
+                    };
+                    skip_gone(&run, i, &e, why)?;
                     join_whole(&run).await;
                     break;
                 }
-                Err(PieceError::Again(e) | PieceError::Down(e)) => {
+                // Still no media in it once its retries are over (#3146): skipped as a piece
+                // gone for good is, within the same limits.
+                Err(PieceError::Empty(e)) if failures >= run.max_retries => {
+                    let why = format!("after {} tries", failures + 1);
+                    skip_gone(&run, i, &e, &why)?;
+                    join_whole(&run).await;
+                    break;
+                }
+                Err(PieceError::Again(e) | PieceError::Down(e) | PieceError::Empty(e)) => {
                     failures += 1;
                     if failures > run.max_retries {
                         return Err(PieceError::Again(format!("piece {}: {e}", i + 1)));
@@ -1374,12 +1393,13 @@ async fn connection(run: Arc<Run>, c: usize) -> Result<(), PieceError> {
     }
 }
 
-/// Piece `i`, gone for good (`e`: in a new list too when `listed_again`, else no new list came),
-/// skipped as yt-dlp's downloaders skip a fragment they can't get (#3285): the stream is joined
-/// without it, and the log says so. Not the first piece (yt-dlp fails the stream there: nothing
-/// to start the file with), nor one that with the pieces gone beside it makes more than
-/// [`GONE_IN_A_ROW`] one after another: those fail the stream (`PieceError::Gone`).
-fn skip_gone(run: &Run, i: usize, e: &str, listed_again: bool) -> Result<(), PieceError> {
+/// Piece `i`, gone for good (`e`, and `why` it is given up: in a new list too, no new list came)
+/// or still holding no media after its retries (#3146), skipped as yt-dlp's downloaders skip a
+/// fragment they can't get (#3285): the stream is joined without it, and the log says so. Not
+/// the first piece (yt-dlp fails the stream there: nothing to start the file with), nor one that
+/// with the pieces gone beside it makes more than [`GONE_IN_A_ROW`] one after another: those
+/// fail the stream (`PieceError::Gone`).
+fn skip_gone(run: &Run, i: usize, e: &str, why: &str) -> Result<(), PieceError> {
     let n = run.pieces.lock().unwrap().len();
     if i == 0 {
         return Err(PieceError::Gone(format!("piece 1: {e}")));
@@ -1400,10 +1420,6 @@ fn skip_gone(run: &Run, i: usize, e: &str, listed_again: bool) -> Result<(), Pie
             )));
         }
     }
-    let why = match listed_again {
-        true => "in the new list too",
-        false => "and no new list came",
-    };
     run.shared.note(format!(
         "Piece {} of {n}: {e} {why}; skipped, as yt-dlp skips a piece it can't get: the video misses it",
         i + 1
@@ -1873,9 +1889,10 @@ async fn fetch_piece(
     };
     // #3146: a piece holding no media (empty, or only the picture a server dresses its pieces
     // with, answered with a 200) is asked again rather than saved as it is; when the retries
-    // are over the download fails (in `connection`) instead of finishing silently shorter. A
-    // picture in front of real media is taken off. A piece a playlist asks for zero bytes
-    // holds none by design, and a gallery's file is gallery-dl's to check.
+    // are over it is skipped as a piece gone for good is (in `connection`, `skip_gone`), the log
+    // saying so, instead of being joined into a file silently broken. A picture in front of
+    // real media is taken off. A piece a playlist asks for zero bytes holds none by design, and
+    // a gallery's file is gallery-dl's to check.
     if run.files.is_none() && !piece.range.is_some_and(|(_, len)| len == 0) {
         match piece_media(&data) {
             Some(media) => {
@@ -1889,7 +1906,7 @@ async fn fetch_piece(
             }
             None => {
                 undo(got);
-                return Err(PieceError::Again(format!(
+                return Err(PieceError::Empty(format!(
                     "{} holds no media: {} bytes came, and no media in them",
                     run.one(),
                     got

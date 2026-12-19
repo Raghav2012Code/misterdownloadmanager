@@ -3644,10 +3644,10 @@ These ship in a later version, when they're ready.
   busy server, a missing drive), why a download starts before Start Download, the two windows a
   download opens, and one Download complete window for many downloads
   ([the guides](docs/how-to.md), [#3154](https://github.com/anefzaoui/misterdownloadmanager/issues/3154))
-- 🔄 HLS pieces checked as they arrive: a piece answered with only a picture (or with nothing
+- ✅ HLS pieces checked as they arrive: a piece answered with only a picture (or with nothing
   at all) is asked again instead of being saved as it is, a picture in front of a piece is
-  taken off, and a piece that stays empty fails the download saying so, instead of a file
-  silently shorter than the stream
+  taken off, and a piece that stays empty is left out as a piece gone for good is, the log
+  saying which, instead of being saved as it came
   ([#3146](https://github.com/anefzaoui/misterdownloadmanager/issues/3146))
 - ✅ Website: the home page shows every system MDM runs on, in one row above "Created and
   maintained by", the same logos as the README's strip
